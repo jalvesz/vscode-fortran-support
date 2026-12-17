@@ -18,7 +18,19 @@ import {
   RescanLint,
   CleanLintDiagnostics,
 } from '../commands/commands';
-import { AdapterSpec, selectDebugAdapter, createDebugConfiguration } from '../debug/configuration';
+import {
+  AdapterSpec,
+  DebuggerExtensionId,
+  DebugType,
+  selectDebugAdapter,
+  createDebugConfiguration,
+} from '../debug/configuration';
+import {
+  findFpmManifest,
+  findDebuggerExecutable,
+  pickFpmTarget,
+  resolveFpmExecutable,
+} from '../debug/fpm';
 import { Logger } from '../services/logging';
 import { GlobPaths } from '../util/glob-paths';
 import { arraysEqual } from '../util/helper';
@@ -410,6 +422,84 @@ export class FortranLintingProvider {
     return this.buildAndDebug(textEditor, false);
   }
 
+  private async buildAndDebugFpm(
+    textDocument: vscode.TextDocument,
+    manifest: string
+  ): Promise<void> {
+    const config = vscode.workspace.getConfiguration(EXTENSION_ID);
+    const configuredFpm = config.get<string>('fpm.executable')?.trim();
+    let fpmExecutable = configuredFpm;
+    if (!fpmExecutable) {
+      try {
+        fpmExecutable = await which('fpm');
+      } catch {
+        vscode.window.showErrorMessage(
+          'fpm was not found on PATH. Install fpm or set "fortran.fpm.executable".'
+        );
+        return;
+      }
+    }
+
+    try {
+      const target = await pickFpmTarget(manifest, fpmExecutable);
+      if (!target) {
+        vscode.window.showWarningMessage('No fpm application, test or example targets were found.');
+        return;
+      }
+
+      const profile = config.get<string>('fpm.profile')?.trim() || 'debug';
+      const compiler = config.get<string>('fpm.compiler')?.trim() || undefined;
+      const executable = await resolveFpmExecutable({
+        manifest,
+        target,
+        fpmExecutable,
+        profile,
+        compiler,
+      });
+
+      let adapter: AdapterSpec;
+      try {
+        adapter = selectDebugAdapter();
+      } catch (err) {
+        this.logger.error(`[fpm] ${(err as Error).message}`);
+        vscode.window.showErrorMessage((err as Error).message);
+        return;
+      }
+
+      const folder =
+        vscode.workspace.getWorkspaceFolder(textDocument.uri) ??
+        ({
+          uri: vscode.Uri.file(path.dirname(manifest)),
+        } as vscode.WorkspaceFolder);
+      const selectedConfig = createDebugConfiguration({
+        name: `Debug fpm ${target.kind}: ${target.name}`,
+        adapter,
+        program: executable,
+        cwd: path.dirname(manifest),
+      });
+
+      if (adapter.extensionId === DebuggerExtensionId.CppTools) {
+        selectedConfig.type = DebugType.CppDbg;
+      }
+      if (selectedConfig.type === DebugType.CppDbg) {
+        const debuggerExecutable = await findDebuggerExecutable();
+        if (debuggerExecutable) {
+          const debuggerName = path.basename(debuggerExecutable).toLowerCase();
+          if (debuggerName.startsWith('gdb')) {
+            selectedConfig.MIMode = 'gdb';
+            selectedConfig.miDebuggerPath = debuggerExecutable;
+          }
+        }
+      }
+
+      await vscode.debug.startDebugging(folder, selectedConfig);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`[fpm] ${message}`);
+      vscode.window.showErrorMessage(message);
+    }
+  }
+
   /**
    * Compile and run the current file using the provided linter options.
    * It has the ability to launch a Debug session or just run the executable.
@@ -418,6 +508,14 @@ export class FortranLintingProvider {
    */
   private async buildAndDebug(textEditor: vscode.TextEditor, debug = true): Promise<void> {
     const textDocument = textEditor.document;
+    if (debug) {
+      const manifest = findFpmManifest(textDocument.fileName);
+      if (manifest) {
+        await this.buildAndDebugFpm(textDocument, manifest);
+        return;
+      }
+    }
+
     this.linter = this.getLinter(this.settings.compiler);
     const command = this.settings.compilerExe;
     let argList = [...this.constructArgumentList(textDocument)];

@@ -268,6 +268,20 @@ If the formatter is not present in the `PATH` its location can be input with
 
 ## Fortran Package Manager
 
+### Experimental fpm debugging
+
+Open an fpm project and a Fortran source file, then run **Fortran: Debug Fortran
+File** and select an application, test, or example. The command builds the
+selected target and launches it using an installed debugger extension. It does
+not write `launch.json` or `tasks.json`. Install fpm and a compatible compiler
+and debugger in the VS Code extension host environment. The settings
+`fortran.fpm.executable`, `fortran.fpm.profile`, and `fortran.fpm.compiler`
+override the fpm executable, build profile, and compiler.
+
+This is an experimental prototype: platform and compiler support has not yet
+been verified end-to-end. Runtime library paths configured by fpm may need to be
+set in the VS Code environment.
+
 ### Validation of `fpm.toml`
 
 Autocompletion and options validation for `fpm.toml` files are provided by the
